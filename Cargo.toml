@@ -1,0 +1,20 @@
+[package]
+name = "disk-usage-analyzer"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[dependencies]
+anyhow = "1"
+crossterm = "0.29"
+jwalk = "0.9"
+ratatui = { version = "0.30", default-features = false, features = ["crossterm", "layout-cache"] }
+trash = "5.2"
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
