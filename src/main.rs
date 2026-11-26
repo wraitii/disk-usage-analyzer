@@ -23,6 +23,7 @@ struct App {
     folder: usize,
     selected: usize,
     marked: BTreeSet<usize>,
+    moved_during_scan: BTreeSet<PathBuf>,
     allocated: bool,
     review: bool,
     confirm: bool,
@@ -45,6 +46,7 @@ impl App {
             folder: 0,
             selected: 0,
             marked: BTreeSet::new(),
+            moved_during_scan: BTreeSet::new(),
             allocated: false,
             review: false,
             confirm: false,
@@ -203,18 +205,33 @@ impl App {
     }
     fn complete_scan(&mut self, result: Result<Tree>) -> Result<()> {
         self.scanning = false;
+        let moved = std::mem::take(&mut self.moved_during_scan);
+        let result = result.map(|mut tree| {
+            if !moved.is_empty() {
+                tree.remove_paths(&moved);
+            }
+            tree
+        });
         if let Some(target) = self.rescanning.take() {
             match result.and_then(|tree| {
                 self.tree.as_ref().unwrap().validate(target)?;
                 Ok(tree)
             }) {
-                Ok(tree) => self.apply_rescan(target, tree),
+                Ok(tree) => {
+                    self.apply_rescan(target, tree);
+                    if self.marked.is_empty() {
+                        self.confirm = false;
+                    }
+                }
                 Err(error) => {
                     self.status = format!("Rescan failed; view and queue kept: {error:#}")
                 }
             }
         } else {
-            let tree = result?;
+            let mut tree = result?;
+            if let Some(partial) = self.tree.take() {
+                tree.warnings.extend(partial.warnings);
+            }
             self.status = format!(
                 "Scan complete: {} entries, {} warnings",
                 tree.nodes.len(),
@@ -240,6 +257,13 @@ impl App {
         }
         self.trash_with(|path| context.delete(path).map_err(Into::into));
     }
+    fn confirm_trash(&mut self) {
+        if !self.marked.is_empty() {
+            self.confirm = true;
+            self.review = true;
+            self.selected = 0;
+        }
+    }
     fn trash_with(&mut self, mut move_item: impl FnMut(&std::path::Path) -> Result<()>) {
         let ids: Vec<_> = self.marked.iter().copied().collect();
         let tree = self.tree.as_mut().unwrap();
@@ -253,6 +277,9 @@ impl App {
                     self.moved_allocated = self.moved_allocated.saturating_add(node.allocated);
                     self.moved_items += 1;
                     success += 1;
+                    if self.scanning {
+                        self.moved_during_scan.insert(node.path.clone());
+                    }
                     tree.remove(id);
                     self.marked.remove(&id);
                 }
@@ -504,15 +531,7 @@ fn run(
                 app.review = !app.review;
                 app.selected = 0;
             }
-            KeyCode::Char('d') => {
-                if app.scanning {
-                    app.status = "Finish scanning before moving the queue to Trash".into();
-                } else if !app.marked.is_empty() {
-                    app.confirm = true;
-                    app.review = true;
-                    app.selected = 0;
-                }
-            }
+            KeyCode::Char('d') => app.confirm_trash(),
             KeyCode::Char('a') => {
                 app.allocated = !app.allocated;
                 app.selected = 0;
@@ -791,6 +810,92 @@ mod tests {
         assert_eq!(app.folder, 1);
         assert_eq!(app.marked, BTreeSet::from([1]));
         assert_eq!(app.entries(), vec![2]);
+    }
+    #[test]
+    fn trash_during_initial_scan_ignores_late_descendants_and_keeps_failures() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("root");
+        let dir = root.join("dir");
+        let kept = root.join("kept");
+        std::fs::create_dir_all(dir.join("nested")).unwrap();
+        std::fs::write(dir.join("nested/late"), b"abc").unwrap();
+        std::fs::write(&kept, b"12345").unwrap();
+        for order in [ScanOrder::DepthFirst, ScanOrder::BreadthFirst] {
+            let destination = temp.path().join("mock-trash");
+            let mut entries = Vec::new();
+            let completed =
+                scan::scan_order_reporting(&root, Arc::new(AtomicUsize::new(0)), order, |node| {
+                    entries.extend(node.cloned())
+                })
+                .unwrap();
+            let first_descendant = entries
+                .iter()
+                .position(|n| n.path.starts_with(dir.join("nested")))
+                .unwrap();
+            let mut app = App::new();
+            app.scanning = true;
+            app.append_scan_entries(entries[..first_descendant].to_vec());
+            let target = live_id(&app, &dir);
+            app.toggle(target);
+            app.confirm_trash();
+            assert!(app.confirm && app.review);
+            app.trash_with(|path| std::fs::rename(path, &destination).map_err(Into::into));
+            app.append_scan_entries(entries[first_descendant..].to_vec());
+            assert_eq!(app.tree.as_ref().unwrap().nodes[0].logical, 5);
+            app.toggle(live_id(&app, &kept));
+            app.confirm_trash();
+            app.trash_with(|_| anyhow::bail!("simulated failure"));
+            app.complete_scan(Ok(completed)).unwrap();
+            let tree = app.tree.as_ref().unwrap();
+            assert_eq!(tree.nodes[0].logical, 5);
+            assert!(
+                tree.nodes
+                    .iter()
+                    .filter(|n| n.path.starts_with(&dir))
+                    .all(|n| n.removed)
+            );
+            assert_eq!(tree.warnings.len(), 1);
+            assert_eq!(app.queued(), 5);
+            assert_eq!(app.moved_items, 1);
+            std::fs::rename(destination, &dir).unwrap();
+        }
+    }
+    #[test]
+    fn trash_during_rescan_filters_stale_results_and_recycled_slots() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("root");
+        let folder = root.join("folder");
+        let stale = folder.join("stale");
+        let outside = root.join("outside");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(&stale, b"abc").unwrap();
+        std::fs::write(&outside, b"12345").unwrap();
+        let mut app = App::new();
+        app.tree = Some(scanned(&root));
+        let target = live_id(&app, &folder);
+        app.rescanning = Some(target);
+        app.scanning = true;
+        app.toggle(live_id(&app, &stale));
+        app.toggle(live_id(&app, &outside));
+        app.confirm_trash();
+        assert!(app.confirm);
+        let fresh = scanned(&folder);
+        app.trash_with(|path| {
+            std::fs::rename(path, temp.path().join(path.file_name().unwrap()))?;
+            Ok(())
+        });
+        app.complete_scan(Ok(fresh)).unwrap();
+        assert_eq!(app.moved_logical, 8);
+        let tree = app.tree.as_ref().unwrap();
+        assert_eq!(tree.nodes[0].children, vec![target]);
+        assert_eq!(tree.nodes[0].logical, 0);
+        assert!(tree.nodes[target].children.is_empty());
+        std::fs::write(folder.join("new"), b"1234").unwrap();
+        app.apply_rescan(target, scanned(&folder));
+        let tree = app.tree.as_ref().unwrap();
+        assert_eq!(tree.nodes[0].children, vec![target]);
+        assert_eq!(tree.nodes[0].logical, 4);
+        assert!(app.marked.is_empty());
     }
     #[test]
     fn rescan_keeps_marked_parent_and_falls_back_when_entered_child_disappears() {

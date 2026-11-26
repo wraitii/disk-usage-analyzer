@@ -6,7 +6,7 @@ A fast, interactive Rust terminal app for macOS to scan folders, visualize disk 
 
 ## Features
 
-- **Streaming, non-blocking scans** — browse, reveal in Finder, and mark items while scanning or rescanning is still in progress.
+- **Streaming, non-blocking scans** — browse, reveal in Finder, and move reviewed items to Trash while scanning or rescanning is still in progress.
 - **List + treemap view** — color-coded rectangular treemap alongside a size-sorted directory listing (built with [Ratatui](https://docs.rs/ratatui/latest/ratatui/)).
 - **Safe two-step Trash queue** — mark files and folders across any number of directories, review the full queue, and confirm before anything moves. Never empties Trash or falls back to permanent deletion.
 - **Depth-first and breadth-first traversal** — default parallel depth-first scanning via [jwalk](https://docs.rs/jwalk/latest/jwalk/), or layer-by-layer breadth-first scanning with live folder quarantine to skip slow subtrees.
@@ -76,7 +76,7 @@ The treemap displays the current folder's immediate children (or the Trash queue
 ### Trash Queue & Safety
 
 - **No double counting**: marking a directory covers all of its descendants and replaces any existing child marks. The scan root itself cannot be marked.
-- **Two-step confirmation**: nothing is moved until you press `d` and confirm with `y` (available once any active scan finishes).
+- **Two-step confirmation**: press `d` to review the queue and `y` to move it to Trash. This also works during scans and rescans. If you move a folder mid-scan, the moved totals reflect the bytes counted in the view at the time of the move.
 - **Identity checks**: before moving an item, both the item and its scanned ancestors are verified against their recorded device and inode. Filesystem changes can still race with a move; rescan if another app is actively reorganizing the folder.
 - **Graceful failures**: failed moves remain in the queue and are logged under `e`. Successful moves update totals and the session's moved-byte counter.
 - **Native macOS Trash**: uses `NSFileManager` through the [trash](https://docs.rs/trash/latest/trash/macos/index.html) crate, avoiding AppleScript and Automation prompts. On some macOS versions this API does not populate Finder's **Put Back** action, though items can still be restored by dragging them out of Trash.

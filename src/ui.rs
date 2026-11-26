@@ -221,16 +221,13 @@ pub fn draw(frame: &mut Frame, app: &App, root: &Path, progress: usize) {
                 )),
             ]),
             Line::from(format!(
-                "Folder: {} · {}    {}",
+                "Folder: {} · {}{}",
                 size(tree.nodes[app.folder].size(app.allocated)),
                 app.scan_order.label(),
                 if app.scanning {
-                    format!(
-                        "Scanning {}… {progress} entries · browse/mark now",
-                        app.scan_order.label()
-                    )
+                    format!(" · Scanning… {progress} entries")
                 } else {
-                    clean(&app.status)
+                    String::new()
                 }
             )),
             Line::from(
@@ -245,6 +242,7 @@ pub fn draw(frame: &mut Frame, app: &App, root: &Path, progress: usize) {
                         .into()
                 },
             ),
+            Line::from(clean(&app.status)),
         ];
         frame.render_widget(Paragraph::new(summary), rows[2]);
     } else {
@@ -256,9 +254,10 @@ pub fn draw(frame: &mut Frame, app: &App, root: &Path, progress: usize) {
             frame,
             " Move to macOS Trash? ",
             format!(
-                "{} marked items · {}\n\nThe queue behind this dialog lists every item.\n\ny: move to Trash    n / Esc: cancel\n\nItems stay in Trash until you empty it in Finder.",
+                "{} marked items · {}{}\n\nThe queue behind this dialog lists every item.\n\ny: move to Trash    n / Esc: cancel\n\nItems stay in Trash until you empty it in Finder.",
                 app.marked.len(),
-                size(app.queued())
+                size(app.queued()),
+                if app.scanning { " counted so far" } else { "" },
             ),
             9,
         );

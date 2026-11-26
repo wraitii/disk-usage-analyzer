@@ -406,6 +406,13 @@ impl Tree {
     pub fn append_scanned(&mut self, nodes: Vec<Node>) {
         for mut node in nodes {
             let id = self.nodes.len();
+            node.children.clear();
+            if node.parent.is_some_and(|p| self.nodes[p].removed) {
+                // Keep the worker's IDs aligned even for entries arriving after a move.
+                node.removed = true;
+                self.nodes.push(node);
+                continue;
+            }
             let logical = node.logical;
             let allocated = node.allocated;
             let mut parent = node.parent;
@@ -417,7 +424,6 @@ impl Tree {
                 self.nodes[p].allocated = self.nodes[p].allocated.saturating_add(allocated);
                 parent = self.nodes[p].parent;
             }
-            node.children.clear();
             self.nodes.push(node);
         }
     }
@@ -467,7 +473,8 @@ impl Tree {
         let mut remap = HashMap::new();
         for (index, mut node) in fresh.nodes.into_iter().enumerate() {
             let id = ids[index];
-            if let Some(&(old_id, identity)) = old.get(&node.path)
+            if !node.removed
+                && let Some(&(old_id, identity)) = old.get(&node.path)
                 && identity.is_some()
                 && identity == node.identity
             {
@@ -507,6 +514,9 @@ impl Tree {
         let logical = self.nodes[id].logical;
         let allocated = self.nodes[id].allocated;
         let mut parent = self.nodes[id].parent;
+        if let Some(p) = parent {
+            self.nodes[p].children.retain(|&child| child != id);
+        }
         while let Some(p) = parent {
             self.nodes[p].logical = self.nodes[p].logical.saturating_sub(logical);
             self.nodes[p].allocated = self.nodes[p].allocated.saturating_sub(allocated);
@@ -518,11 +528,19 @@ impl Tree {
             pending.extend_from_slice(&self.nodes[i].children);
         }
     }
+    pub fn remove_paths(&mut self, paths: &BTreeSet<PathBuf>) {
+        for id in 0..self.nodes.len() {
+            if !self.nodes[id].removed && paths.contains(&self.nodes[id].path) {
+                self.remove(id);
+            }
+        }
+    }
     // Check every scanned ancestor, preventing a replaced directory/symlink from redirecting Trash.
     pub fn validate(&self, id: usize) -> Result<()> {
         let mut current = Some(id);
         while let Some(i) = current {
             let node = &self.nodes[i];
+            anyhow::ensure!(!node.removed, "{} was moved to Trash", node.path.display());
             let metadata = std::fs::symlink_metadata(&node.path)?;
             anyhow::ensure!(
                 Some(Identity::of(&metadata)) == node.identity,
